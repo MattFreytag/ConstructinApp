@@ -46,7 +46,7 @@ function buildHtml(invoice: Invoice, s: AppSettings): string {
   const rows = invoice.lineItems.map(i =>
     `<tr style="border-bottom:1px solid #eee">
       <td style="padding:10px 8px">${i.description}</td>
-      <td style="padding:10px 8px;text-align:center">${i.quantity}</td>
+      <td style="padding:10px 8px;text-align:center">${i.quantity > 1 ? i.quantity : ''}</td>
       <td style="padding:10px 8px;text-align:right">${fmt(i.unitPrice)}</td>
       <td style="padding:10px 8px;text-align:right;font-weight:600">${fmt(i.quantity * i.unitPrice)}</td>
     </tr>`

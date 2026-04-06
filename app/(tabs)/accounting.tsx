@@ -200,22 +200,6 @@ export default function AccountingScreen() {
         )}
       </View>
 
-      {/* Unpaid invoice list */}
-      {unpaid.length > 0 && (
-        <View style={styles.section}>
-          <Text style={styles.sectionTitle}>Outstanding Invoices</Text>
-          {unpaid.map(inv => (
-            <View key={inv.id} style={styles.invoiceRow}>
-              <View style={styles.invoiceRowLeft}>
-                <Text style={styles.invoiceRowName}>{inv.customerName}</Text>
-                <Text style={styles.invoiceRowDesc}>{inv.projectDescription}</Text>
-                <Text style={styles.invoiceRowDate}>{new Date(inv.createdAt).toLocaleDateString()}</Text>
-              </View>
-              <Text style={styles.invoiceRowAmountUnpaid}>{fmt(inv.total)}</Text>
-            </View>
-          ))}
-        </View>
-      )}
 
       {filtered.length === 0 && (
         <View style={styles.emptyState}>

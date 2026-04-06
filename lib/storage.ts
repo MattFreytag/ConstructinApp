@@ -42,6 +42,8 @@ export type Job = {
   date: string;
   time?: string; // "HH:MM" 24-hr, optional
   notes: string;
+  notifyBefore?: number; // minutes before job to notify (e.g. 60, 1440)
+  notificationId?: string; // expo notification identifier for cancellation
 };
 
 export type ColorTheme = 'navy' | 'green' | 'slate' | 'burgundy' | 'gold';
@@ -60,6 +62,7 @@ export type AppSettings = {
   phone: string;
   tagline: string;
   colorTheme: ColorTheme;
+  notificationsEnabled: boolean;
 };
 
 const DEFAULT_SETTINGS: AppSettings = {
@@ -68,6 +71,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   phone: '(423) 504-6127',
   tagline: 'Professional. Reliable. Built Right.',
   colorTheme: 'navy',
+  notificationsEnabled: false,
 };
 
 export const SettingsStorage = {

@@ -1,4 +1,4 @@
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useRef, useState } from 'react';
 import {
   View, Text, TouchableOpacity, StyleSheet,
   Alert, Modal, TextInput, ScrollView, Dimensions, Platform,
@@ -7,7 +7,16 @@ import DateTimePicker, { DateTimePickerEvent } from '@react-native-community/dat
 import { useFocusEffect } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import * as Contacts from 'expo-contacts';
-import { Storage, Job, newId } from '../../lib/storage';
+import { Storage, Job, newId, SettingsStorage } from '../../lib/storage';
+import * as Notifications from 'expo-notifications';
+
+Notifications.setNotificationHandler({
+  handleNotification: async () => ({
+    shouldShowAlert: true,
+    shouldPlaySound: true,
+    shouldSetBadge: false,
+  }),
+});
 
 const BLUE = '#1A56A0';
 const BLUE_DARK = '#0F3460';
@@ -78,8 +87,16 @@ function formatPhone(raw: string): string {
   return `(${digits.slice(0, 3)}) ${digits.slice(3, 6)}-${digits.slice(6)}`;
 }
 
+const NOTIFY_OPTIONS = [
+  { label: 'At job time', value: 0 },
+  { label: '30 min before', value: 30 },
+  { label: '1 hour before', value: 60 },
+  { label: '2 hours before', value: 120 },
+  { label: 'Day before (9 AM)', value: 1440 },
+];
+
 function emptyJob(date: string): Omit<Job, 'id'> {
-  return { customerName: '', customerPhone: '', title: '', date, time: undefined, notes: '' };
+  return { customerName: '', customerPhone: '', title: '', date, time: undefined, notes: '', notifyBefore: undefined };
 }
 
 export default function ScheduleScreen() {
@@ -94,9 +111,47 @@ export default function ScheduleScreen() {
   const [form, setForm] = useState(emptyJob(today));
   const [editId, setEditId] = useState<string | null>(null);
   const [showTimePicker, setShowTimePicker] = useState(false);
+  const [notificationsEnabled, setNotificationsEnabled] = useState(false);
+  const [customNotify, setCustomNotify] = useState('');
+  const [customUnit, setCustomUnit] = useState<'minutes' | 'hours'>('minutes');
+  const [contactSuggestions, setContactSuggestions] = useState<Contacts.Contact[]>([]);
+  const [allContacts, setAllContacts] = useState<Contacts.Contact[]>([]);
+  const contactsLoaded = useRef(false);
+
+  async function handleNameChange(text: string) {
+    setForm(f => ({ ...f, customerName: text }));
+    if (!text.trim()) { setContactSuggestions([]); return; }
+    let contacts = allContacts;
+    if (!contactsLoaded.current) {
+      const { status } = await Contacts.requestPermissionsAsync();
+      if (status !== 'granted') return;
+      const { data } = await Contacts.getContactsAsync({
+        fields: [Contacts.Fields.Name, Contacts.Fields.PhoneNumbers],
+      });
+      contactsLoaded.current = true;
+      setAllContacts(data);
+      contacts = data;
+    }
+    const lower = text.toLowerCase();
+    const matches = contacts
+      .filter(c => {
+        const name = [c.firstName, c.lastName].filter(Boolean).join(' ') || c.name || '';
+        return name.toLowerCase().includes(lower);
+      })
+      .slice(0, 5);
+    setContactSuggestions(matches);
+  }
+
+  function selectSuggestion(contact: Contacts.Contact) {
+    const phone = contact.phoneNumbers?.[0]?.number ?? '';
+    const name = [contact.firstName, contact.lastName].filter(Boolean).join(' ') || contact.name || '';
+    setForm(f => ({ ...f, customerName: name, customerPhone: formatPhone(phone) }));
+    setContactSuggestions([]);
+  }
 
   useFocusEffect(useCallback(() => {
     Storage.getJobs().then(setJobs);
+    SettingsStorage.get().then(s => setNotificationsEnabled(s.notificationsEnabled));
   }, []));
 
   const jobDates = new Set(jobs.map(j => j.date));
@@ -120,15 +175,46 @@ export default function ScheduleScreen() {
     else setCalMonth(m => m + 1);
   }
 
+  async function scheduleNotification(job: Job): Promise<string | undefined> {
+    if (!notificationsEnabled || job.notifyBefore === undefined || !job.time) return undefined;
+    const [y, m, d] = job.date.split('-').map(Number);
+    const [h, min] = job.time.split(':').map(Number);
+    let triggerDate = new Date(y, m - 1, d, h, min, 0);
+    if (job.notifyBefore === 1440) {
+      triggerDate = new Date(y, m - 1, d - 1, 9, 0, 0);
+    } else {
+      triggerDate = new Date(triggerDate.getTime() - job.notifyBefore * 60 * 1000);
+    }
+    if (triggerDate <= new Date()) return undefined;
+    return await Notifications.scheduleNotificationAsync({
+      content: {
+        title: job.title,
+        body: job.customerName ? `Customer: ${job.customerName}` : 'Upcoming job',
+      },
+      trigger: triggerDate,
+    });
+  }
+
+  async function cancelNotification(job: Job) {
+    if (job.notificationId) {
+      await Notifications.cancelScheduledNotificationAsync(job.notificationId);
+    }
+  }
+
   async function save() {
     if (!form.title.trim()) { Alert.alert('Job title is required'); return; }
     if (!form.date) { Alert.alert('Date is required'); return; }
     const all = await Storage.getJobs();
     let updated: Job[];
     if (editId) {
-      updated = all.map(j => j.id === editId ? { ...j, ...form } : j);
+      const existing = all.find(j => j.id === editId);
+      if (existing) await cancelNotification(existing);
+      const notificationId = await scheduleNotification({ id: editId, ...form });
+      updated = all.map(j => j.id === editId ? { ...j, ...form, notificationId } : j);
     } else {
-      updated = [...all, { id: newId(), ...form }];
+      const id = newId();
+      const notificationId = await scheduleNotification({ id, ...form });
+      updated = [...all, { id, ...form, notificationId }];
     }
     await Storage.saveJobs(updated);
     setJobs(updated);
@@ -149,13 +235,19 @@ export default function ScheduleScreen() {
     setForm(emptyJob(selectedDate));
     setEditId(null);
     setShowTimePicker(false);
+    setCustomNotify('');
+    setCustomUnit('minutes');
+    setContactSuggestions([]);
     setModalVisible(true);
   }
 
   function openEdit(j: Job) {
-    setForm({ customerName: j.customerName, customerPhone: j.customerPhone ?? '', title: j.title, date: j.date, time: j.time, notes: j.notes });
+    setForm({ customerName: j.customerName, customerPhone: j.customerPhone ?? '', title: j.title, date: j.date, time: j.time, notes: j.notes, notifyBefore: j.notifyBefore });
     setEditId(j.id);
     setShowTimePicker(false);
+    setCustomNotify('');
+    setCustomUnit('minutes');
+    setContactSuggestions([]);
     setModalVisible(true);
   }
 
@@ -165,6 +257,8 @@ export default function ScheduleScreen() {
       {
         text: 'Delete', style: 'destructive', onPress: async () => {
           const all = await Storage.getJobs();
+          const job = all.find(j => j.id === id);
+          if (job) await cancelNotification(job);
           const updated = all.filter(j => j.id !== id);
           await Storage.saveJobs(updated);
           setJobs(updated);
@@ -373,21 +467,104 @@ export default function ScheduleScreen() {
             />
           )}
 
-          <View style={styles.labelRow}>
-            <Text style={styles.label}>Customer <Text style={styles.optional}>(optional)</Text></Text>
-            <TouchableOpacity onPress={pickContact} style={styles.contactsBtn}>
-              <Ionicons name="person-add-outline" size={16} color={BLUE} />
-              <Text style={styles.contactsBtnText}>Import from Contacts</Text>
-            </TouchableOpacity>
-          </View>
+          {notificationsEnabled && (
+            <>
+              <Text style={styles.label}>Remind Me <Text style={styles.optional}>(optional)</Text></Text>
+              {!form.time && (
+                <Text style={styles.notifyNote}>Set a time above to enable reminders.</Text>
+              )}
+              {!!form.time && (
+                <>
+                  <View style={styles.notifyOptions}>
+                    {NOTIFY_OPTIONS.map(opt => (
+                      <TouchableOpacity
+                        key={opt.value}
+                        style={[styles.notifyOption, form.notifyBefore === opt.value && styles.notifyOptionActive]}
+                        onPress={() => {
+                          setCustomNotify('');
+                          setForm(f => ({ ...f, notifyBefore: f.notifyBefore === opt.value ? undefined : opt.value }));
+                        }}>
+                        <Text style={[styles.notifyOptionText, form.notifyBefore === opt.value && styles.notifyOptionTextActive]}>
+                          {opt.label}
+                        </Text>
+                      </TouchableOpacity>
+                    ))}
+                  </View>
+
+                  <Text style={styles.notifyCustomLabel}>Or set custom reminder:</Text>
+                  <View style={styles.notifyCustomRow}>
+                    <TextInput
+                      style={styles.notifyCustomInput}
+                      placeholder="e.g. 45"
+                      placeholderTextColor="#9AA5B4"
+                      value={customNotify}
+                      onChangeText={v => {
+                        setCustomNotify(v);
+                        const num = parseInt(v);
+                        if (!isNaN(num) && num > 0) {
+                          const mins = customUnit === 'hours' ? num * 60 : num;
+                          setForm(f => ({ ...f, notifyBefore: mins }));
+                        }
+                      }}
+                      keyboardType="numeric"
+                    />
+                    <TouchableOpacity
+                      style={[styles.unitBtn, customUnit === 'minutes' && styles.unitBtnActive]}
+                      onPress={() => {
+                        setCustomUnit('minutes');
+                        const num = parseInt(customNotify);
+                        if (!isNaN(num) && num > 0) setForm(f => ({ ...f, notifyBefore: num }));
+                      }}>
+                      <Text style={[styles.unitBtnText, customUnit === 'minutes' && styles.unitBtnTextActive]}>Min</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={[styles.unitBtn, customUnit === 'hours' && styles.unitBtnActive]}
+                      onPress={() => {
+                        setCustomUnit('hours');
+                        const num = parseInt(customNotify);
+                        if (!isNaN(num) && num > 0) setForm(f => ({ ...f, notifyBefore: num * 60 }));
+                      }}>
+                      <Text style={[styles.unitBtnText, customUnit === 'hours' && styles.unitBtnTextActive]}>Hours</Text>
+                    </TouchableOpacity>
+                    {form.notifyBefore !== undefined && (
+                      <TouchableOpacity onPress={() => { setCustomNotify(''); setForm(f => ({ ...f, notifyBefore: undefined })); }}>
+                        <Ionicons name="close-circle" size={22} color="#9AA5B4" />
+                      </TouchableOpacity>
+                    )}
+                  </View>
+                  {form.notifyBefore !== undefined && (
+                    <Text style={styles.notifySelected}>
+                      Reminder set: {form.notifyBefore === 1440 ? 'Day before at 9 AM' : form.notifyBefore >= 60 ? `${form.notifyBefore / 60} hour${form.notifyBefore / 60 !== 1 ? 's' : ''} before` : `${form.notifyBefore} minutes before`}
+                    </Text>
+                  )}
+                </>
+              )}
+            </>
+          )}
+
+          <Text style={styles.label}>Customer <Text style={styles.optional}>(optional)</Text></Text>
           <TextInput
             style={styles.input}
             placeholder="e.g. John Smith"
             placeholderTextColor="#9AA5B4"
             value={form.customerName}
-            onChangeText={v => setForm(f => ({ ...f, customerName: v }))}
+            onChangeText={handleNameChange}
             autoCapitalize="words"
           />
+          {contactSuggestions.length > 0 && (
+            <View style={styles.suggestionList}>
+              {contactSuggestions.map(contact => {
+                const name = [contact.firstName, contact.lastName].filter(Boolean).join(' ') || contact.name || '';
+                const phone = contact.phoneNumbers?.[0]?.number ?? '';
+                return (
+                  <TouchableOpacity key={contact.id} style={styles.suggestionItem} onPress={() => selectSuggestion(contact)}>
+                    <Text style={styles.suggestionName}>{name}</Text>
+                    {phone ? <Text style={styles.suggestionPhone}>{formatPhone(phone)}</Text> : null}
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+          )}
 
           <Text style={styles.label}>Phone <Text style={styles.optional}>(optional)</Text></Text>
           <TextInput
@@ -523,6 +700,36 @@ const styles = StyleSheet.create({
   timeBtnTextActive: { color: '#fff' },
   timeClear: { padding: 4 },
 
+  notifyNote: { fontSize: 13, color: '#9AA5B4', fontStyle: 'italic', marginTop: 4 },
+  notifyOptions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 4 },
+  notifyOption: {
+    paddingHorizontal: 14, paddingVertical: 8, borderRadius: 20,
+    borderWidth: 1.5, borderColor: '#D1DCE8', backgroundColor: '#fff',
+  },
+  notifyOptionActive: { backgroundColor: BLUE, borderColor: BLUE },
+  notifyOptionText: { fontSize: 13, fontWeight: '600', color: '#4A5568' },
+  notifyOptionTextActive: { color: '#fff' },
+  notifyCustomLabel: { fontSize: 12, color: '#9AA5B4', marginTop: 12, marginBottom: 6 },
+  notifyCustomRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  notifyCustomInput: {
+    flex: 1, borderWidth: 1.5, borderColor: '#D1DCE8', borderRadius: 10,
+    padding: 10, fontSize: 15, backgroundColor: '#fff', color: '#1A2332',
+  },
+  unitBtn: {
+    paddingHorizontal: 14, paddingVertical: 10, borderRadius: 10,
+    borderWidth: 1.5, borderColor: '#D1DCE8', backgroundColor: '#fff',
+  },
+  unitBtnActive: { backgroundColor: BLUE, borderColor: BLUE },
+  unitBtnText: { fontSize: 13, fontWeight: '600', color: '#4A5568' },
+  unitBtnTextActive: { color: '#fff' },
+  notifySelected: { fontSize: 12, color: BLUE, fontWeight: '600', marginTop: 8, fontStyle: 'italic' },
+  suggestionList: {
+    backgroundColor: '#fff', borderWidth: 1.5, borderColor: '#D1DCE8',
+    borderRadius: 10, marginTop: 2, marginBottom: 4, overflow: 'hidden',
+  },
+  suggestionItem: { padding: 12, borderBottomWidth: 1, borderBottomColor: '#F0F4F8' },
+  suggestionName: { fontSize: 15, fontWeight: '600', color: '#1A2332' },
+  suggestionPhone: { fontSize: 13, color: '#9AA5B4', marginTop: 2 },
   saveBtn: {
     backgroundColor: BLUE, borderRadius: 12, padding: 16,
     alignItems: 'center', marginTop: 24,
