@@ -1,7 +1,7 @@
 import React, { useCallback, useRef, useState } from 'react';
 import {
   View, Text, FlatList, TouchableOpacity, StyleSheet,
-  Alert, Modal, TextInput, ScrollView,
+  Alert, Modal, TextInput, ScrollView, KeyboardAvoidingView, Platform,
 } from 'react-native';
 import { useFocusEffect } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
@@ -38,14 +38,25 @@ function fmt(n: number) {
 
 function buildHtml(quote: Quote, s: AppSettings): string {
   const theme = COLOR_THEMES[s.colorTheme] ?? COLOR_THEMES.navy;
-  const rows = quote.lineItems.map(i =>
-    `<tr style="border-bottom:1px solid #eee">
-      <td style="padding:10px 8px">${i.description}</td>
-      <td style="padding:10px 8px;text-align:center">${i.quantity > 1 ? i.quantity : ''}</td>
-      <td style="padding:10px 8px;text-align:right">${fmt(i.unitPrice)}</td>
-      <td style="padding:10px 8px;text-align:right;font-weight:600">${fmt(i.quantity * i.unitPrice)}</td>
-    </tr>`
-  ).join('');
+  const showQty = s.showLineItemQty ?? true;
+  const rows = quote.lineItems.map(i => {
+    const desc = i.description.replace(/\n/g, '<br>');
+    return i.unitPrice === 0
+      ? `<tr style="border-bottom:1px solid #eee">
+          <td style="padding:10px 8px;font-style:italic;color:#555" colspan="${showQty ? 4 : 2}">${desc}</td>
+        </tr>`
+      : showQty
+      ? `<tr style="border-bottom:1px solid #eee">
+          <td style="padding:10px 8px">${desc}</td>
+          <td style="padding:10px 8px;text-align:center">${i.quantity > 1 ? i.quantity : ''}</td>
+          <td style="padding:10px 8px;text-align:right">${fmt(i.unitPrice)}</td>
+          <td style="padding:10px 8px;text-align:right;font-weight:600">${fmt(i.quantity * i.unitPrice)}</td>
+        </tr>`
+      : `<tr style="border-bottom:1px solid #eee">
+          <td style="padding:10px 8px">${desc}</td>
+          <td style="padding:10px 8px;text-align:right;font-weight:600">${fmt(i.quantity * i.unitPrice)}</td>
+        </tr>`;
+  }).join('');
   return `<html><body style="font-family:-apple-system,sans-serif;margin:0;padding:0;background:#fff">
     <div style="padding:32px 40px 32px;display:flex;justify-content:space-between;align-items:center">
       <div style="text-align:center">
@@ -76,9 +87,8 @@ function buildHtml(quote: Quote, s: AppSettings): string {
         <thead>
           <tr style="background:${theme.primary};color:#fff">
             <th style="padding:12px 8px;text-align:left;font-size:13px">Description</th>
-            <th style="padding:12px 8px;text-align:center;font-size:13px">Qty</th>
-            <th style="padding:12px 8px;text-align:right;font-size:13px">Unit Price</th>
-            <th style="padding:12px 8px;text-align:right;font-size:13px">Total</th>
+            ${showQty ? '<th style="padding:12px 8px;text-align:center;font-size:13px">Qty</th><th style="padding:12px 8px;text-align:right;font-size:13px">Unit Price</th>' : ''}
+            <th style="padding:12px 8px;text-align:right;font-size:13px">Amount</th>
           </tr>
         </thead>
         <tbody>${rows}</tbody>
@@ -99,7 +109,7 @@ export default function QuotesScreen() {
   const [form, setForm] = useState(emptyForm());
   const [editId, setEditId] = useState<string | null>(null);
   const [priceInputs, setPriceInputs] = useState<string[]>(['']);
-  const [settings, setSettings] = useState<AppSettings>({ businessName: 'Matt Freytag', businessType: 'Construction', phone: '(423) 504-6127', tagline: 'Professional. Reliable. Built Right.', colorTheme: 'navy' });
+  const [settings, setSettings] = useState<AppSettings>({ businessName: 'Matt Freytag', businessType: 'Construction', phone: '(423) 504-6127', tagline: 'Professional. Reliable. Built Right.', colorTheme: 'navy', notificationsEnabled: false, showLineItemQty: true });
 
   useFocusEffect(useCallback(() => {
     Storage.getQuotes().then(q =>
@@ -156,38 +166,51 @@ export default function QuotesScreen() {
   }
 
   async function convertToInvoice(quote: Quote) {
-    const allInvoices = await Storage.getInvoices();
-    const invoiceNumber = await getNextInvoiceNumber(new Date().getFullYear());
-    const inv = {
-      id: newId(), quoteId: quote.id, invoiceNumber, customerName: quote.customerName,
-      customerPhone: quote.customerPhone, customerAddress: quote.customerAddress,
-      projectDescription: quote.projectDescription, lineItems: quote.lineItems,
-      total: quote.total, createdAt: new Date().toISOString(), status: 'unpaid' as const,
-    };
-    await Storage.saveInvoices([inv, ...allInvoices]);
-    const allQuotes = await Storage.getQuotes();
-    const updated = allQuotes.filter(q => q.id !== quote.id);
-    await Storage.saveQuotes(updated);
-    setQuotes(updated);
-    Alert.alert('Done', 'Converted to Invoice. Find it in the Invoices tab.');
+    Alert.alert(
+      'Convert to Invoice',
+      `Convert the quote for ${quote.customerName} to an invoice?`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Convert & Keep Quote', onPress: async () => {
+            const allInvoices = await Storage.getInvoices();
+            const invoiceNumber = await getNextInvoiceNumber(new Date().getFullYear());
+            const inv = {
+              id: newId(), quoteId: quote.id, invoiceNumber, customerName: quote.customerName,
+              customerPhone: quote.customerPhone, customerAddress: quote.customerAddress,
+              projectDescription: quote.projectDescription, lineItems: quote.lineItems,
+              total: quote.total, createdAt: new Date().toISOString(), status: 'unpaid' as const,
+            };
+            await Storage.saveInvoices([inv, ...allInvoices]);
+            Alert.alert('Done', 'Invoice created. Quote has been kept.');
+          },
+        },
+        {
+          text: 'Convert & Remove Quote', onPress: async () => {
+            const allInvoices = await Storage.getInvoices();
+            const invoiceNumber = await getNextInvoiceNumber(new Date().getFullYear());
+            const inv = {
+              id: newId(), quoteId: quote.id, invoiceNumber, customerName: quote.customerName,
+              customerPhone: quote.customerPhone, customerAddress: quote.customerAddress,
+              projectDescription: quote.projectDescription, lineItems: quote.lineItems,
+              total: quote.total, createdAt: new Date().toISOString(), status: 'unpaid' as const,
+            };
+            await Storage.saveInvoices([inv, ...allInvoices]);
+            const allQuotes = await Storage.getQuotes();
+            const updated = allQuotes.filter(q => q.id !== quote.id);
+            await Storage.saveQuotes(updated);
+            setQuotes(updated);
+            Alert.alert('Done', 'Converted to Invoice. Quote has been removed.');
+          },
+        },
+      ]
+    );
   }
 
   async function sendPdf(quote: Quote) {
     const html = buildHtml(quote, settings);
     const { uri } = await Print.printToFileAsync({ html });
     await Sharing.shareAsync(uri, { mimeType: 'application/pdf', dialogTitle: `Quote for ${quote.customerName}` });
-  }
-
-  async function pickContact() {
-    const { status } = await Contacts.requestPermissionsAsync();
-    if (status !== 'granted') { Alert.alert('Permission needed', 'Please allow access to contacts in your iPhone settings.'); return; }
-    const contact = await Contacts.presentContactPickerAsync();
-    if (!contact) return;
-    const phone = contact.phoneNumbers?.[0]?.number ?? '';
-    const addr = contact.addresses?.[0];
-    const address = addr ? [addr.street, addr.city, addr.state].filter(Boolean).join(', ') : '';
-    const name = [contact.firstName, contact.lastName].filter(Boolean).join(' ') || contact.name || '';
-    setForm(f => ({ ...f, customerName: name || f.customerName, customerPhone: formatPhone(phone), customerAddress: address }));
   }
 
   function updateItem(idx: number, field: keyof LineItem, val: string) {
@@ -308,7 +331,8 @@ export default function QuotesScreen() {
             <Ionicons name="close" size={26} color="#fff" />
           </TouchableOpacity>
         </View>
-        <ScrollView style={{ flex: 1, backgroundColor: BG }} contentContainerStyle={styles.modalBody}>
+        <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
+        <ScrollView style={{ flex: 1, backgroundColor: BG }} contentContainerStyle={styles.modalBody} keyboardShouldPersistTaps="handled">
 
           <Text style={styles.label}>Customer Name</Text>
           <TextInput
@@ -367,27 +391,30 @@ export default function QuotesScreen() {
           <Text style={styles.label}>Line Items</Text>
           <View style={styles.lineItemsHeader}>
             <Text style={[styles.lineItemsHeaderText, { flex: 1 }]}>Description</Text>
-            <Text style={[styles.lineItemsHeaderText, { width: 50, textAlign: 'center' }]}>Qty</Text>
+            {settings.showLineItemQty && <Text style={[styles.lineItemsHeaderText, { width: 50, textAlign: 'center' }]}>Qty</Text>}
             <Text style={[styles.lineItemsHeaderText, { width: 86, textAlign: 'right' }]}>Price</Text>
             <View style={{ width: 30 }} />
           </View>
           {form.lineItems.map((item, idx) => (
             <View key={item.id} style={styles.lineItem}>
               <TextInput
-                style={[styles.input, { flex: 1, marginBottom: 0, marginRight: 6 }]}
+                style={[styles.input, { flex: 1, marginBottom: 0, marginRight: 6, minHeight: 44, textAlignVertical: 'top' }]}
                 placeholder="Description"
                 placeholderTextColor="#9AA5B4"
                 value={item.description}
                 onChangeText={v => updateItem(idx, 'description', v)}
+                multiline
               />
-              <TextInput
-                style={[styles.input, { width: 50, marginBottom: 0, marginRight: 6, textAlign: 'center' }]}
-                placeholder="1"
-                placeholderTextColor="#9AA5B4"
-                value={item.quantity === 0 ? '' : String(item.quantity)}
-                onChangeText={v => updateItem(idx, 'quantity', v)}
-                keyboardType="numeric"
-              />
+              {settings.showLineItemQty && (
+                <TextInput
+                  style={[styles.input, { width: 50, marginBottom: 0, marginRight: 6, textAlign: 'center' }]}
+                  placeholder="1"
+                  placeholderTextColor="#9AA5B4"
+                  value={item.quantity === 0 ? '' : String(item.quantity)}
+                  onChangeText={v => updateItem(idx, 'quantity', v)}
+                  keyboardType="numeric"
+                />
+              )}
               <TextInput
                 style={[styles.input, { width: 86, marginBottom: 0, marginRight: 6 }]}
                 placeholder="0.00"
@@ -415,6 +442,7 @@ export default function QuotesScreen() {
             <Text style={styles.saveBtnText}>Save Quote</Text>
           </TouchableOpacity>
         </ScrollView>
+        </KeyboardAvoidingView>
       </Modal>
     </View>
   );
@@ -456,16 +484,13 @@ const styles = StyleSheet.create({
   modalBody: { padding: 20, paddingBottom: 60 },
   label: { fontSize: 13, fontWeight: '700', color: '#4A5568', marginBottom: 6, marginTop: 16, textTransform: 'uppercase', letterSpacing: 0.5 },
   optional: { fontWeight: '400', color: '#9AA5B4', textTransform: 'none', letterSpacing: 0 },
-  labelRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 16, marginBottom: 6 },
-  contactsBtn: { flexDirection: 'row', alignItems: 'center', gap: 4 },
-  contactsBtnText: { color: BLUE, fontSize: 13, fontWeight: '600' },
   input: {
     borderWidth: 1.5, borderColor: '#D1DCE8', borderRadius: 10,
     padding: 12, marginBottom: 4, fontSize: 15, backgroundColor: '#fff', color: '#1A2332',
   },
   lineItemsHeader: { flexDirection: 'row', marginBottom: 6, paddingHorizontal: 2 },
   lineItemsHeaderText: { fontSize: 11, fontWeight: '700', color: '#9AA5B4', textTransform: 'uppercase' },
-  lineItem: { flexDirection: 'row', alignItems: 'center', marginBottom: 8 },
+  lineItem: { flexDirection: 'row', alignItems: 'flex-start', marginBottom: 8 },
   addItemBtn: { flexDirection: 'row', alignItems: 'center', paddingVertical: 12 },
   addItemText: { color: BLUE, marginLeft: 8, fontWeight: '700', fontSize: 14 },
   totalRow: {
